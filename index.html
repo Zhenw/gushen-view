@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-src 'self' about:; img-src data:; form-action 'none';base-uri 'none'">
+<title>股神 · 只读快照</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b111a;color:#e6edf5;font:14px/1.6 "Microsoft Yahei",sans-serif;height:100dvh;display:flex;flex-direction:column}
+form{margin:auto;width:min(90%,360px);padding:26px;border-radius:16px;background:#131e2c;border:1px solid #304762}
+h1{font-size:21px;margin:0 0 10px}input,button{color:inherit;font:inherit;padding:7px 10px;border-radius:7px;background:#142234;border:1px solid #354257}button{cursor:pointer}input,form button{width:100%;margin:8px 0}form button{background:#2674bc}p{color:#b7c5d3}output{color:#ffbb77}
+header:not([hidden]){display:flex;align-items:center;gap:6px;padding:5px 10px;background:#142234;font-size:12px}span{flex:1;color:#8edfd4}span.warn{color:#ffbf72}iframe{width:100%;flex:1;border:0}
+</style>
+<form><h1>股神 · A 股盘中监控</h1><p>加密快照仅供复盘。解密在本机完成，刷新页面后需重新输入密码。</p><label>独立访问密码<input required type="password" autocomplete="current-password"></label><button>解锁看板</button><output></output></form>
+<header hidden><span></span><button id="check">检查更新</button><button id="lock">锁定</button></header>
+<iframe hidden title="行情快照"></iframe>
+<script>
+const $=s=>document.querySelector(s), frame=$('iframe')
+let secret,version=0,failed=false,busy=false,latest
+const clock=()=>{if(version){
+ const old=Date.now()-version>20*60000
+ $('span').className=failed||old?'warn':''
+ $('span').textContent=(failed?'更新失败 · ':old?'已过期 · ':'')+'只读快照 · '+new Date(version).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+' 上海时间 · 非实时，仅含当日榜单，不含分时'
+}}
+async function poll(){
+ if(busy||!secret)return
+ busy=true
+ try{
+ const r=await fetch('data.json?t='+Date.now(),{cache:'no-store',signal:AbortSignal.timeout(20000)})
+ if(!r.ok)throw Error()
+ const {payload,v}=await r.json()
+ if(v!==1)throw Error()
+ if(latest!==payload){
+ const b=Uint8Array.from(atob(payload),c=>c.charCodeAt(0))
+ const key=await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',iterations:600000,salt:b.slice(0,16)},secret,{name:'AES-GCM',length:256},false,['decrypt'])
+ const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv:b.slice(16,28)},key,b.slice(28))
+ const snap=await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
+ if(snap.built<version)throw Error()
+ window.records=snap.data
+ if(!version){
+ const bridge='<style>#nativeAlert,#testAlert,#desktop,#chime,#noticeHelp,a[href="./details"]{display:none!important}</style><script>const fetch=async(path,opt={})=>{const v=parent.records[path.slice(2)];return v && (!opt.method||opt.method==="GET")?new Response(JSON.stringify(v)):new Response(null,{status:404})};'
+ frame.srcdoc=snap.html.replace('<script>',()=>bridge).replace("history.replaceState(null,'',location.pathname+(id==='backtest'?'#backtest':''))","void 0").replace('got:Date.now()','got:parent.snapshotTime').replace('悬停股票看分时，','')
+ $('form').hidden=true;frame.hidden=$('header').hidden=false
+ }else frame.contentWindow.document.dispatchEvent(new Event('visibilitychange'))
+ version=window.snapshotTime=snap.built
+ latest=payload
+ }
+ failed=false
+ }catch{
+ failed=true
+ if(!version){secret=null;$('output').textContent='无法解锁，请检查密码、网络及浏览器是否支持安全解密。'}
+ }finally{busy=false;clock();$('#check').disabled=false;$('form button').disabled=false}
+}
+$('form').onsubmit=async e=>{
+ e.preventDefault();$('form button').disabled=true;$('output').textContent='正在解密…'
+ try{secret=await crypto.subtle.importKey('raw',new TextEncoder().encode($('input').value.trim()),'PBKDF2',false,['deriveKey'])
+ $('input').value='';await poll()}catch{$('output').textContent='请使用支持安全解密的 HTTPS 浏览器';$('form button').disabled=false}
+}
+$('#lock').onclick=()=>location.reload()
+$('#check').onclick=()=>{if(!busy){$('#check').disabled=true;poll()}}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()})
+setInterval(()=>{if(!document.hidden)poll()},60000)
+setInterval(clock,10000)
+</script></html>
